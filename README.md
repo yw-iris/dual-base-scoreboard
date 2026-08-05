@@ -22,8 +22,22 @@ https://yw-iris.github.io/dual-base-scoreboard/
 - 撤销上一步、残酷模式开关、自动本地存档
 - 快捷键：1/2/3 切武器 · Enter 结算 · R 掷骰 · 空格结束回合 · Ctrl+Z 撤销
 
+## 🤖 硬件机器人接入（新）
+
+支持三种方式把实体机器人「获得卡牌」实时同步到网页：
+
+1. **MQTT over WebSocket（推荐）**：ESP32/Arduino 直连 `broker.emqx.io:1883`，网页端连 WSS 8084，两边互通。
+2. **HTTP 轮询**：已有后端 API 时，网页定时拉取最新卡牌。
+3. **链接直投**：机器人访问 `?player=A&card=W3` 即可直接投卡。
+
+网页收到卡牌后会自动显示在对应玩家手牌区，点击卡面即可按规则自动结算；状态变化（血量、护盾、胜负）也会实时回传到 `dbcg/{room}/state`，机器人可订阅。
+
+详见 [ROBOT_LINK.md](ROBOT_LINK.md)。
+
 ## 文件说明
 
 - `index.html`：主界面
 - `style.css`：暗色科技风格样式
 - `app.js`：规则引擎与交互逻辑
+- `cards.js`：卡牌数据库（18 张），硬件机器人只需上报编号
+- `link.js`：机器人接入层（MQTT / HTTP / URL）
