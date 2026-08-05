@@ -34,6 +34,10 @@ https://yw-iris.github.io/dual-base-scoreboard/
 
 详见 [ROBOT_LINK.md](ROBOT_LINK.md)。
 
+### Aura 机器人固件（ESP32 + RC522 RFID）
+
+完整的可烧录固件在 [`examples/aura-robot/`](examples/aura-robot/)：读卡 → 经 MQTT(WSS) 发到计分台。含 `aura_robot.ino` 主程序、`config.h` 引脚/网络配置、`rfid_map.h` 卡 UID→卡编号映射、`scan_uid.ino` 读卡助手。配置与烧录见 [SETUP.md](examples/aura-robot/SETUP.md)。
+
 ## 文件说明
 
 - `index.html`：主界面
