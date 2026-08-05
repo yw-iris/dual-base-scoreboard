@@ -23,6 +23,9 @@
     <div class="turn-num">回合 <b id="turnNum">1</b></div>
     <div class="turn-active">行动方：<b id="activeName">玩家 A</b></div>
   </div>
+  <button class="linkbadge" id="btnLink" title="机器人接入设置">
+    <span class="dot off" id="linkDot"></span><span id="linkTxt">未连接</span>
+  </button>
   <div class="topActions">
     <button class="btn ghost" id="btnUndo" title="撤销上一步操作">↩ 撤销</button>
     <button class="btn ghost" id="btnRules">📖 规则</button>
@@ -211,6 +214,28 @@
   </section>
 </main>
 
+<section class="handswrap">
+  <div class="hands-head">
+    <h2>🤖 机器人卡牌接入区 <small id="linkDetail"></small></h2>
+    <div class="hands-tools">
+      <button class="btn ghost" id="btnLinkCfg">⚙ 接入设置</button>
+      <button class="btn ghost" id="btnSimulate">🎲 模拟发卡</button>
+    </div>
+  </div>
+  <div class="hands">
+    <div class="handcol" data-hand-col="A">
+      <div class="handtitle"><b data-handname="A">玩家 A</b> 手牌 <span data-handcnt="A">0 / 8</span>
+        <span class="dpile" data-discard="A">弃牌 0</span></div>
+      <div class="handrow" data-hand="A"></div>
+    </div>
+    <div class="handcol" data-hand-col="B">
+      <div class="handtitle"><b data-handname="B">玩家 B</b> 手牌 <span data-handcnt="B">0 / 8</span>
+        <span class="dpile" data-discard="B">弃牌 0</span></div>
+      <div class="handrow" data-hand="B"></div>
+    </div>
+  </div>
+</section>
+
 <section class="logwrap">
   <div class="logtabs">
     <button class="tab on" data-tab="log">实时战报</button>
@@ -256,6 +281,62 @@
   </div>
 </div>
 
+<!-- 机器人接入设置 -->
+<div class="modal" id="linkModal" hidden>
+  <div class="modal-box">
+    <button class="closeX" id="closeLink">✕</button>
+    <h2>🤖 机器人接入设置</h2>
+
+    <div class="cfgrow">
+      <label class="ck big"><input type="checkbox" id="cfgOn"><span>启用机器人接入</span></label>
+      <div class="roombox">房间号 <input id="cfgRoom" maxlength="16">
+        <button class="mini" id="cfgRoomNew">随机</button></div>
+    </div>
+
+    <h3>通道 1 · MQTT over WebSocket（推荐）</h3>
+    <label class="ck"><input type="checkbox" id="cfgMqttOn"><span>启用 MQTT</span></label>
+    <input class="wide-in" id="cfgMqttUrl" placeholder="wss://broker.emqx.io:8084/mqtt">
+    <p class="tip">机器人向下方主题发布 JSON 即可，网页自动收卡：</p>
+    <div class="codebox"><code id="cfgTopic">dbcg/xxxx/card</code>
+      <button class="mini" data-copy="cfgTopic">复制</button></div>
+    <div class="codebox"><code>{"player":"A","card":"W3","action":"draw","seq":1}</code></div>
+    <p class="tip">机器人侧 MQTT 服务器地址填 <code>broker.emqx.io</code>，TCP 端口 <code>1883</code>；网页侧走 WSS 8084，两者互通。</p>
+
+    <h3>通道 2 · HTTP 轮询</h3>
+    <label class="ck"><input type="checkbox" id="cfgHttpOn"><span>启用 HTTP 轮询</span></label>
+    <input class="wide-in" id="cfgHttpUrl" placeholder="https://your-robot-api.com/latest-card">
+    <div class="cfgrow"><span class="tip">轮询间隔(ms)</span><input class="num-in" id="cfgHttpItv" type="number" value="2000" min="500" step="500"></div>
+    <p class="tip">端点需返回 JSON，且允许跨域（CORS）。因本站为 HTTPS，端点也必须是 HTTPS。</p>
+
+    <h3>通道 3 · 链接直投（免配置）</h3>
+    <p class="tip">机器人只要能发起一次 HTTP 请求或打开链接，即可直接投卡：</p>
+    <div class="codebox"><code id="cfgUrlSample">…/?player=A&card=W3</code>
+      <button class="mini" data-copy="cfgUrlSample">复制</button></div>
+
+    <h3>卡牌编号对照表</h3>
+    <div class="idtable" id="idTable"></div>
+
+    <div class="cfgrow end">
+      <button class="btn primary" id="cfgSave">保存并连接</button>
+      <button class="btn ghost" id="cfgStop">断开</button>
+    </div>
+  </div>
+</div>
+
+<!-- 模拟发卡 -->
+<div class="modal" id="simModal" hidden>
+  <div class="modal-box">
+    <button class="closeX" id="closeSim">✕</button>
+    <h2>🎲 模拟机器人发卡</h2>
+    <div class="cfgrow">
+      <span class="tip">发给</span>
+      <div class="seg" data-seg="simP"><button data-v="A" class="on">玩家 A</button><button data-v="B">玩家 B</button></div>
+      <button class="btn ghost" id="simRandom">随机发 3 张</button>
+    </div>
+    <div class="simgrid" id="simGrid"></div>
+  </div>
+</div>
+
 <div class="toastwrap" id="toastWrap"></div>
 
 <div class="winner" id="winnerBox" hidden>
@@ -269,6 +350,8 @@
   </div>
 </div>
 
+<script src="cards.js"></script>
 <script src="app.js"></script>
+<script src="link.js"></script>
 </body>
 </html>

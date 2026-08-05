@@ -36,6 +36,7 @@
       name, robot: R_MAX, base: B_MAX, shield: 0, wrecked: false,
       st: { imprison: false, weaponFail: false, resourceLock: false, overload: false, buffer: false, decoy: false, intel: false },
       ambush: [], immune: 2, rewind: 1,
+      hand: [], discard: [], lastPlayed: [],
       played: { attack: 0, heal: 0, barrier: 0, intel: 0, overload: 0, buffer: 0, trap: 0, box: 0, other: 0 }
     };
   }
@@ -49,9 +50,19 @@
     };
   }
 
-  let S = load() || newState();
+  let S = migrate(load()) || newState();
   let history = [];            // 撤销栈
   let ui = { attacker: 'A', weapon: 30, healer: 'A', dice: null };
+
+  // 旧存档兼容：补齐新增字段
+  function migrate(s) {
+    if (!s || !s.P) return null;
+    ['A', 'B'].forEach(p => {
+      const d = newPlayer('');
+      Object.keys(d).forEach(k => { if (s.P[p][k] === undefined) s.P[p][k] = d[k]; });
+    });
+    return s;
+  }
 
   function clone(o) { return JSON.parse(JSON.stringify(o)); }
   function pure() { const c = clone(S); delete c._cur; delete c._prev; return c; }
@@ -158,6 +169,217 @@
   }
 
   /* =========================================================
+     机器人卡牌接入：收卡 → 手牌 → 一键结算
+     ========================================================= */
+  let uid = 1;
+  const CD = () => window.CARD_DB || {};
+
+  function handLimit(p) { return S.P[p].st.intel ? 10 : 8; }
+
+  function receiveCard(p, id, action, src) {
+    const c = CD()[id];
+    if (!c) return toast('未知卡牌编号：' + id, 'err');
+    if (p !== 'A' && p !== 'B') p = 'A';
+    snap();
+    if (action === 'discard') {
+      S.P[p].discard.push(id);
+      log(`🤖 ${src || '机器人'} 上报：<b>${nm(p)}</b> 弃置 ${c.ico} <em>${c.n}</em>`, 'sys');
+      render(); return;
+    }
+    if (action === 'play') {
+      S.P[p].hand.push({ u: uid++, id });
+      render();
+      playCard(p, S.P[p].hand[S.P[p].hand.length - 1].u, true);
+      return;
+    }
+    S.P[p].hand.push({ u: uid++, id });
+    const over = S.P[p].hand.length > handLimit(p);
+    log(`🤖 ${src || '机器人'} 上报：<b>${nm(p)}</b> 获得 ${c.ico} <em>${c.n}</em>（手牌 ${S.P[p].hand.length}/${handLimit(p)}）${over ? ' ⚠ 已超手牌上限，回合结束需弃牌' : ''}`, 'sys');
+    if (over) toast(`${nm(p)} 手牌超过上限 ${handLimit(p)} 张`, 'err');
+    const el = document.querySelector(`[data-hand="${p}"]`);
+    if (el) { el.classList.remove('got'); void el.offsetWidth; el.classList.add('got'); }
+    render();
+  }
+
+  /* 打出一张手牌：按卡牌类型自动执行规则结算 */
+  function playCard(p, u, fromRobot) {
+    const P = S.P[p], i = P.hand.findIndex(x => x.u === u);
+    if (i < 0) return;
+    const id = P.hand[i].id, c = CD()[id];
+    if (S.over) return toast('对局已结束', 'err');
+
+    // 合法性检查
+    const isReaction = (c.t === 'immune' || c.t === 'rewind');
+    if (!isReaction && S.active !== p) {
+      if (!confirm(`现在是 ${nm(S.active)} 的回合，确定让 ${nm(p)} 打出「${c.n}」吗？`)) return;
+    }
+    if (P.st.imprison && !isReaction) return toast('禁锢状态：本回合不能出牌', 'err');
+    if (P.st.resourceLock && ['heal', 'trap', 'intel', 'recycle'].indexOf(c.t) >= 0)
+      return toast(`资源封锁：本回合不能使用${c.n}`, 'err');
+
+    snap();
+    const foe = other(p);
+    let consumed = true, countKey = 'other';
+
+    switch (c.t) {
+      case 'attack': {
+        countKey = 'attack';
+        let dmg = c.v;
+        let tag = '';
+        if (P.st.overload) { dmg += 20; P.st.overload = false; tag += ' ＋弹药超载'; }
+        if (P.st.weaponFail) { dmg = Math.round(dmg / 2); tag += ' <s>武器失灵÷2</s>'; }
+        const hasAmbush = S.P[foe].ambush.length > 0 && c.v >= 40;
+        if (hasAmbush) {
+          log(`<b>${nm(p)}</b> 使用 ${c.ico} <em>${c.n}</em>（高级路径）${tag}<br>　⚠ ${nm(foe)} 高级路径存在 ${S.P[foe].ambush.length} 张埋伏卡，请先点击埋伏槽结算埋伏效果`, 'big');
+          P.played.attack++;
+          P.discard.push(id); P.hand.splice(i, 1); P.lastPlayed.push(id);
+          S.stat.cards.push(c.n);
+          render(); return;
+        }
+        const r = dealDamage(foe, dmg, { isAttackCard: true });
+        log(`<b>${nm(p)}</b> 使用 ${c.ico} <em>${c.n}</em>（${c.path}）${tag} → 对 ${nm(foe)} 造成 <em>${dmg}</em> 点<br>　${r.steps.join('<br>　')}`, 'dmg');
+        S.stat.dmg += dmg; flash(foe);
+        break;
+      }
+      case 'heal':
+        countKey = 'heal';
+        applyHeal(p, c.v, `${c.ico} ${c.n}`);
+        break;
+      case 'shield':
+        countKey = 'barrier';
+        P.shield = Math.min(30, P.shield + c.v);
+        log(`<b>${nm(p)}</b> 打出 ${c.ico} <em>${c.n}</em>：机器人获得 ${c.v} 点护盾`, 'sys');
+        break;
+      case 'trap':
+      case 'box': {
+        if (c.t === 'box') {
+          const amb = confirm(`「${c.n}」要埋伏到高级路径吗？\n\n确定 = 埋伏\n取消 = 立刻打出并掷 D10`);
+          if (!amb) {
+            countKey = 'box';
+            log(`<b>${nm(p)}</b> 直接打出 ${c.ico} <em>${c.n}</em>，请掷 D10 判定`, 'big');
+            rollDice(); break;
+          }
+        }
+        countKey = c.t === 'trap' ? 'trap' : 'box';
+        if (P.ambush.length >= 2) { P.ambush.shift(); log(`　埋伏超上限，弃掉最早放置的一张`); }
+        P.ambush.push({ type: c.t === 'trap' ? 'trap' : 'box', fort: false });
+        log(`<b>${nm(p)}</b> 在高级路径埋伏 ${c.ico} <em>${c.n}</em>`, 'sys');
+        break;
+      }
+      case 'immune':
+        if (P.immune <= 0) { toast('绝境免伤已用完', 'err'); return; }
+        P.immune--;
+        log(`<b>${nm(p)}</b> 使用 ${c.ico} <em>${c.n}</em>：无效化敌方下一张进攻卡全部伤害（剩余 ${P.immune} 次，不计出牌上限）`, 'big');
+        consumed = true; countKey = null;
+        break;
+      case 'debuff': {
+        const k = id === 'WF' ? 'weaponFail' : 'resourceLock';
+        S.P[foe].st[k] = true;
+        log(`<b>${nm(p)}</b> 对 ${nm(foe)} 使用 ${c.ico} <em>${c.n}</em>：${STATUS.find(s => s.k === k).d}`, 'sys');
+        break;
+      }
+      case 'intel':
+        countKey = 'intel'; P.st.intel = true;
+        log(`<b>${nm(p)}</b> 使用 ${c.ico} <em>${c.n}</em>：额外抽 2 张，手牌上限临时 10`, 'sys');
+        break;
+      case 'recycle': {
+        const pool = P.discard.filter(x => CD()[x] && CD()[x].recycle);
+        if (!pool.length) { toast('弃牌区没有可回收的普通卡', 'err'); return; }
+        const list = pool.map((x, n) => `${n + 1}. ${CD()[x].n}`).join('\n');
+        const pick = prompt(`废料回收 —— 选择要取回的卡牌序号：\n${list}`, '1');
+        const n = parseInt(pick, 10);
+        if (!n || n < 1 || n > pool.length) { toast('已取消', 'err'); return; }
+        const got = pool[n - 1];
+        P.discard.splice(P.discard.indexOf(got), 1);
+        P.hand.push({ u: uid++, id: got });
+        log(`<b>${nm(p)}</b> 使用 ${c.ico} <em>${c.n}</em>：从弃牌区取回 ${CD()[got].ico} ${CD()[got].n}`, 'sys');
+        break;
+      }
+      case 'overload':
+        countKey = 'overload'; P.st.overload = true;
+        log(`<b>${nm(p)}</b> 使用 ${c.ico} <em>${c.n}</em>：下一张进攻卡 +20`, 'sys');
+        break;
+      case 'fortify':
+        if (!P.ambush.length) { toast('场上没有可加固的埋伏卡', 'err'); return; }
+        P.ambush.forEach(a => a.fort = true);
+        log(`<b>${nm(p)}</b> 使用 ${c.ico} <em>${c.n}</em>：${P.ambush.length} 张埋伏卡获得加固标记`, 'sys');
+        break;
+      case 'decoy':
+        if (P.st.decoy) { toast('场上已有诱饵替身', 'err'); return; }
+        P.st.decoy = true;
+        log(`<b>${nm(p)}</b> 使用 ${c.ico} <em>${c.n}</em>：替身将承受敌方下一次进攻卡伤害`, 'sys');
+        break;
+      case 'copy': {
+        const pool = (S.P[foe].lastPlayed || []).filter(x => CD()[x] && CD()[x].copy);
+        if (!pool.length) { toast(`${nm(foe)} 上回合没有可复制的普通卡`, 'err'); return; }
+        const list = pool.map((x, n) => `${n + 1}. ${CD()[x].n}`).join('\n');
+        const pick = prompt(`卡牌复制 —— 复制 ${nm(foe)} 上回合打出的：\n${list}`, '1');
+        const n = parseInt(pick, 10);
+        if (!n || n < 1 || n > pool.length) { toast('已取消', 'err'); return; }
+        const got = pool[n - 1];
+        P.hand.push({ u: uid++, id: got });
+        log(`<b>${nm(p)}</b> 使用 ${c.ico} <em>${c.n}</em>：复制 ${CD()[got].n} 并立刻可用`, 'sys');
+        break;
+      }
+      case 'buffer':
+        countKey = 'buffer'; P.st.buffer = true;
+        log(`<b>${nm(p)}</b> 使用 ${c.ico} <em>${c.n}</em>：下次机器人复活时代偿比例降为 0.3`, 'big');
+        break;
+      case 'rewind':
+        P.hand.splice(i, 1); P.discard.push(id);
+        render(); useRewind(p); return;
+    }
+
+    P.hand.splice(i, 1);
+    P.discard.push(id);
+    P.lastPlayed.push(id);
+    if (countKey) {
+      P.played[countKey] = (P.played[countKey] || 0) + 1;
+      S.stat.cards.push(c.n);
+      const tp = PLAY_TYPES.find(x => x.k === countKey);
+      const total = Object.values(P.played).reduce((a, b) => a + b, 0);
+      if (tp && tp.lim < 9 && P.played[countKey] > tp.lim) toast(`${tp.n} 单回合上限 ${tp.lim} 张`, 'err');
+      else if (total > 4) toast('单回合出牌总上限 4 张', 'err');
+    }
+    render(); checkOver();
+  }
+
+  function discardCard(p, u) {
+    const P = S.P[p], i = P.hand.findIndex(x => x.u === u);
+    if (i < 0) return;
+    snap();
+    const id = P.hand[i].id;
+    P.hand.splice(i, 1); P.discard.push(id);
+    log(`<b>${nm(p)}</b> 弃置 ${CD()[id].ico} ${CD()[id].n}`);
+    render();
+  }
+
+  function renderHands() {
+    ['A', 'B'].forEach(p => {
+      const P = S.P[p], lim = handLimit(p);
+      const nameEl = document.querySelector(`[data-handname="${p}"]`);
+      if (!nameEl) return;
+      nameEl.textContent = nm(p);
+      const cnt = document.querySelector(`[data-handcnt="${p}"]`);
+      cnt.textContent = `${P.hand.length} / ${lim}`;
+      cnt.style.color = P.hand.length > lim ? '#ff8ba0' : '';
+      document.querySelector(`[data-discard="${p}"]`).textContent = `弃牌 ${P.discard.length}`;
+      const row = document.querySelector(`[data-hand="${p}"]`);
+      row.innerHTML = P.hand.length ? P.hand.map(h => {
+        const c = CD()[h.id]; if (!c) return '';
+        return `<div class="gcard ${c.rare ? 'rare' : ''}" style="--cc:${c.c}" data-card="${p}-${h.u}" title="${c.desc}">
+          <span class="gtop">${c.grp}${c.rare ? ' ★' : ''}</span>
+          <span class="gico">${c.ico}</span>
+          <span class="gname">${c.n}</span>
+          ${c.v ? `<span class="gval">${c.t === 'attack' ? c.v + ' 伤害' : c.t === 'heal' ? '+' + c.v : c.t === 'shield' ? c.v + ' 护盾' : c.t === 'overload' ? '+' + c.v : c.v}</span>` : '<span class="gval">效果卡</span>'}
+          <span class="gpath">${c.path}</span>
+          <span class="gacts"><button class="gplay" data-play-card="${p}-${h.u}">打出</button><button class="gdrop" data-drop-card="${p}-${h.u}">弃</button></span>
+        </div>`;
+      }).join('') : `<div class="handempty">等待机器人送卡…<br><small>可点右上「模拟发卡」自行测试</small></div>`;
+    });
+  }
+
+  /* =========================================================
      渲染
      ========================================================= */
   function render() {
@@ -225,7 +447,12 @@
     if (S.P[def].st.decoy) hints.push('⚠ 目标场上有诱饵替身，将替其挡下本次进攻卡伤害');
     document.getElementById('atkHint').innerHTML = hints.join('<br>');
 
-    renderLog(); renderSheet(); save();
+    renderHands(); renderLog(); renderSheet(); save();
+    if (window.RobotLink) window.RobotLink.push({
+      turn: S.turn, active: S.active, over: S.over,
+      A: { robot: S.P.A.robot, base: S.P.A.base, shield: S.P.A.shield, hand: S.P.A.hand.length },
+      B: { robot: S.P.B.robot, base: S.P.B.base, shield: S.P.B.shield, hand: S.P.B.hand.length }
+    });
   }
 
   function calcDmg() {
@@ -380,6 +607,8 @@
     if (N.st.decoy)   { N.st.decoy = false; start.push('诱饵替身到期消失'); }
     if (N.st.buffer)  { N.st.buffer = false; start.push('代偿缓冲未触发，失效'); }
     Object.keys(N.played).forEach(k => N.played[k] = 0);
+    N.lastPlayed = [];
+    if (P.hand.length > 8) log(`⚠ <b>${nm(me)}</b> 手牌 ${P.hand.length} 张超过上限 8，回合结束须弃至 8 张`, 'big');
 
     S.stat = { dmg: 0, heal: 0, cards: [], rand: '' };
     S._prev = S._cur ? clone(S._cur) : null;
@@ -534,6 +763,12 @@
       render(); return;
     }
 
+    // 手牌：打出 / 弃置
+    const pcBtn = t.closest('[data-play-card]');
+    if (pcBtn) { const [p, u] = pcBtn.dataset.playCard.split('-'); playCard(p, +u); return; }
+    const dcBtn = t.closest('[data-drop-card]');
+    if (dcBtn) { const [p, u] = dcBtn.dataset.dropCard.split('-'); discardCard(p, +u); return; }
+
     // 先手标记
     const ft = t.closest('[data-first]');
     if (ft) { snap(); S.first = ft.dataset.first; render(); return; }
@@ -641,6 +876,99 @@
       render();
     }
   });
+
+  /* =========================================================
+     机器人接入 UI
+     ========================================================= */
+  const L = () => window.RobotLink;
+
+  function openLinkCfg() {
+    const c = L().cfg;
+    document.getElementById('cfgOn').checked = c.on;
+    document.getElementById('cfgRoom').value = c.room;
+    document.getElementById('cfgMqttOn').checked = c.mqtt.on;
+    document.getElementById('cfgMqttUrl').value = c.mqtt.url;
+    document.getElementById('cfgHttpOn').checked = c.http.on;
+    document.getElementById('cfgHttpUrl').value = c.http.url;
+    document.getElementById('cfgHttpItv').value = c.http.interval;
+    refreshCfgSample();
+    document.getElementById('idTable').innerHTML = Object.values(CD()).map(x =>
+      `<div class="idrow"><code>${x.id}</code><span>${x.ico} ${x.n}</span><small>${x.grp}</small></div>`).join('');
+    document.getElementById('linkModal').hidden = false;
+  }
+  function refreshCfgSample() {
+    const room = document.getElementById('cfgRoom').value.trim() || L().cfg.room;
+    document.getElementById('cfgTopic').textContent = `dbcg/${room}/card`;
+    document.getElementById('cfgUrlSample').textContent = `${location.origin}${location.pathname}?room=${room}&player=A&card=W3`;
+  }
+
+  document.getElementById('btnLink').onclick = openLinkCfg;
+  document.getElementById('btnLinkCfg').onclick = openLinkCfg;
+  document.getElementById('closeLink').onclick = () => document.getElementById('linkModal').hidden = true;
+  document.getElementById('linkModal').onclick = e => { if (e.target.id === 'linkModal') e.currentTarget.hidden = true; };
+  document.getElementById('cfgRoom').oninput = refreshCfgSample;
+  document.getElementById('cfgRoomNew').onclick = () => {
+    document.getElementById('cfgRoom').value = 'rb' + Math.random().toString(36).slice(2, 7);
+    refreshCfgSample();
+  };
+  document.getElementById('cfgSave').onclick = () => {
+    const c = L().cfg;
+    c.on = document.getElementById('cfgOn').checked;
+    c.room = document.getElementById('cfgRoom').value.trim() || c.room;
+    c.mqtt.on = document.getElementById('cfgMqttOn').checked;
+    c.mqtt.url = document.getElementById('cfgMqttUrl').value.trim();
+    c.http.on = document.getElementById('cfgHttpOn').checked;
+    c.http.url = document.getElementById('cfgHttpUrl').value.trim();
+    c.http.interval = +document.getElementById('cfgHttpItv').value || 2000;
+    L().saveCfg();
+    if (c.on) L().restart(); else L().stop();
+    document.getElementById('linkModal').hidden = true;
+    toast(c.on ? '正在连接机器人通道…' : '已断开机器人通道', 'ok');
+  };
+  document.getElementById('cfgStop').onclick = () => {
+    L().stop(); document.getElementById('cfgOn').checked = false; toast('已断开', 'ok');
+  };
+  document.addEventListener('click', e => {
+    const cp = e.target.closest('[data-copy]');
+    if (!cp) return;
+    const txt = document.getElementById(cp.dataset.copy).textContent;
+    navigator.clipboard ? navigator.clipboard.writeText(txt).then(() => toast('已复制', 'ok'))
+                        : toast(txt);
+  });
+
+  // 模拟发卡
+  let simP = 'A';
+  document.getElementById('btnSimulate').onclick = () => {
+    document.getElementById('simGrid').innerHTML = Object.values(CD()).map(c =>
+      `<button class="simcard" style="--cc:${c.c}" data-sim="${c.id}">
+         <span>${c.ico}</span><b>${c.n}</b><small>${c.id}</small></button>`).join('');
+    document.getElementById('simModal').hidden = false;
+  };
+  document.getElementById('closeSim').onclick = () => document.getElementById('simModal').hidden = true;
+  document.getElementById('simModal').onclick = e => {
+    if (e.target.id === 'simModal') { e.currentTarget.hidden = true; return; }
+    const sp = e.target.closest('[data-seg="simP"] button');
+    if (sp) {
+      [...sp.parentElement.children].forEach(x => x.classList.remove('on'));
+      sp.classList.add('on'); simP = sp.dataset.v; return;
+    }
+    const sc = e.target.closest('[data-sim]');
+    if (sc) { receiveCard(simP, sc.dataset.sim, 'draw', '手动模拟'); toast(`已发给 ${nm(simP)}`, 'ok'); }
+  };
+  document.getElementById('simRandom').onclick = () => {
+    const ids = Object.keys(CD());
+    for (let i = 0; i < 3; i++) receiveCard(simP, ids[Math.floor(Math.random() * ids.length)], 'draw', '手动模拟');
+    toast(`已随机发 3 张给 ${nm(simP)}`, 'ok');
+  };
+
+  /* 暴露给接入层 */
+  window.Game = {
+    receiveCard,
+    playCard,
+    sysLog(html) { log(html, 'sys'); render(); },
+    toast,
+    get state() { return S; }
+  };
 
   if (!S._cur) S._cur = pure();
   render();
